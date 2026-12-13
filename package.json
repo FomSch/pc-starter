@@ -5,19 +5,12 @@
   "main": "server.js",
   "scripts": {
     "start": "node server.js",
-    "test": "vitest run",
-    "test:watch": "vitest",
-    "test:ui": "vitest --ui"
+    "test": "node test/pc-monitor.test.js"
   },
   "author": "Mert Bozal",
   "license": "ISC",
   "dependencies": {
     "express": "^4.18.2",
     "socket.io": "^4.7.2"
-  },
-  "devDependencies": {
-    "vitest": "^1.0.0",
-    "jsdom": "^23.0.0",
-    "supertest": "^6.3.0"
   }
 }

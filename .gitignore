@@ -1,8 +1,11 @@
 /node_modules/
 *.json
+!config.example.json
+!.agents/**/*.json
 activity.log
 *.db
 .kiro/specs/pc-start-button/tasks.md
 .kiro/specs/pc-start-button/design.md
 .kiro/specs/pc-start-button/requirements.md
 config.json
+pc-activity.jsonl

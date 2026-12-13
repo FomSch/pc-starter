@@ -18,17 +18,80 @@ class WebServer {
         // Middleware for JSON parsing
         this.app.use(express.json());
 
+        // The new control API is separate from the legacy dashboard while it is tested.
+        const { PcMonitor } = require('./lib/pc-monitor');
+        const { execFile } = require('child_process');
+        const monitor = () => {
+            if (!this.pcMonitor) {
+                const config = require('./config.json');
+                const port = Number(config.remoteAccessPort);
+                this.pcMonitor = new PcMonitor({
+                    host: config.serverip,
+                    remotePort: Number.isInteger(port) && port > 0 && port <= 65535 ? port : null,
+                    logPath: path.join(__dirname, 'pc-activity.jsonl'),
+                    runSignal: () => new Promise((resolve, reject) => execFile('bash', [path.join(__dirname, 'shellscripts', 'post.sh')], { timeout: 30000 }, error => error ? reject(error) : resolve())),
+                    runShutdownSignal: () => new Promise((resolve, reject) => execFile('bash', [path.join(__dirname, 'shellscripts', 'shutdown.sh')], { timeout: 30000 }, error => error ? reject(error) : resolve()))
+                });
+            }
+            return this.pcMonitor;
+        };
+        this.getPcMonitor = monitor;
+        this.app.get('/api/control/status', async (req, res) => {
+            try { res.json(await monitor().check()); } catch (error) { res.status(503).json({ pc: 'unknown', remote: 'unknown', error: 'Statusprüfung nicht verfügbar' }); }
+        });
+        this.app.get('/api/control/activity', (req, res) => {
+            try { res.json({ events: monitor().events.slice().reverse() }); } catch (error) { res.status(503).json({ error: 'Verlauf nicht verfügbar' }); }
+        });
+        this.app.post('/api/control/start', async (req, res) => {
+            try {
+                const pc = monitor();
+                await pc.start();
+                res.status(202).json(pc.state);
+                const deadline = Date.now() + 90000;
+                const poll = async () => {
+                    try {
+                        if ((await pc.check()).pc === 'online') return pc.finishStart(true);
+                        if (Date.now() >= deadline) return pc.finishStart(false);
+                        setTimeout(poll, 5000);
+                    } catch (error) { pc.finishStart(false); }
+                };
+                setTimeout(poll, 5000);
+            } catch (error) {
+                res.status(['already_online', 'status_unknown', 'operation_in_progress'].includes(error.message) ? 409 : 500).json({ error: error.message });
+            }
+        });
+        this.app.post('/api/control/shutdown', async (req, res) => {
+            try {
+                const pc = monitor();
+                await pc.shutdown();
+                res.status(202).json(pc.state);
+                const deadline = Date.now() + 90000;
+                const poll = async () => {
+                    try {
+                        if ((await pc.check()).pc === 'offline') return pc.finishShutdown(true);
+                        if (Date.now() >= deadline) return pc.finishShutdown(false);
+                        setTimeout(poll, 5000);
+                    } catch (error) { pc.finishShutdown(false); }
+                };
+                setTimeout(poll, 5000);
+            } catch (error) {
+                res.status(['already_offline', 'status_unknown', 'operation_in_progress'].includes(error.message) ? 409 : 500).json({ error: error.message });
+            }
+        });
+
         // Serve static files
         this.app.use(express.static(path.join(__dirname, 'public')));
 
         // Main dashboard route
         this.app.get('/', (req, res) => {
-            res.sendFile(path.join(__dirname, 'public', 'dashboard.html'));
+            res.sendFile(path.join(__dirname, 'public', 'control.html'));
         });
 
         this.app.get('/dashboard', (req, res) => {
-            res.sendFile(path.join(__dirname, 'public', 'dashboard.html'));
+            res.sendFile(path.join(__dirname, 'public', 'control.html'));
         });
+
+        this.app.get('/legacy', (req, res) => res.sendFile(path.join(__dirname, 'public', 'dashboard.html')));
 
         // Convenience redirect to Tailscale admin page
         this.app.get('/tailscale', (req, res) => {
@@ -447,20 +510,9 @@ class WebServer {
 
     async broadcastPCStatus() {
         try {
-            const { exec } = require('child_process');
-            const config = require('./config.json');
-
-            exec(`ping -c 1 ${config.serverip}`, (err) => {
-                const pcStatus = {
-                    pcStatus: err ? 'OFFLINE' : 'ONLINE',
-                    pcIP: config.serverip,
-                    timestamp: new Date().toISOString(),
-                    botStatus: 'ONLINE'
-                };
-
-                console.log(`[WebServer] Broadcasting PC status: ${pcStatus.pcStatus}`);
-                this.io.emit('pcStatusUpdate', pcStatus);
-            });
+            const monitor = this.getPcMonitor();
+            const status = await monitor.check();
+            this.io.emit('pcStatusUpdate', { pcStatus: status.pc.toUpperCase(), pcIP: monitor.host, timestamp: status.checkedAt, botStatus: 'ONLINE' });
         } catch (error) {
             console.error('Error broadcasting PC status:', error.message);
         }
